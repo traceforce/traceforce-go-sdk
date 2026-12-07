@@ -20,7 +20,7 @@ const testConnID = "3b0c6d1e-1111-4222-8333-444455556666"
 
 const notFoundBody = `{"error":"Connection not found","code":"connection_not_found"}`
 
-var testCreds = Credentials{ClientID: "client-1", ClientSecret: "secret-1", Cloud: "aws"}
+var testCreds = Credentials{ClientID: "client-1", ClientSecret: "secret-1"}
 
 // seen is one request the fake server got.
 type seen struct {
@@ -63,7 +63,7 @@ func TestNewClientWithCredentialsLogsInThenUsesToken(t *testing.T) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), body})
-		if r.URL.Path == "/api-keys" {
+		if r.URL.Path == "/auth/token" {
 			_, _ = w.Write([]byte(`{"access_token":"tok-123"}`))
 			return
 		}
@@ -77,9 +77,9 @@ func TestNewClientWithCredentialsLogsInThenUsesToken(t *testing.T) {
 	assert.NoError(t, err)
 
 	assert.Len(t, got, 2)
-	assert.Equal(t, seen{"POST", "/api-keys", "", map[string]any{
-		"client_id": "client-1", "client_secret": "secret-1", "device_id": "cloud-collector-aws",
-	}}, got[0], "login sends id, secret and device id, without Authorization")
+	assert.Equal(t, seen{"POST", "/auth/token", "", map[string]any{
+		"client_id": "client-1", "client_secret": "secret-1",
+	}}, got[0], "login sends only id and secret (no device id), without Authorization")
 	assert.Equal(t, "Bearer tok-123", got[1].auth, "later calls carry the login token")
 }
 
@@ -89,7 +89,7 @@ func TestExpiredTokenLogsInAgainOnce(t *testing.T) {
 	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), nil})
 		switch {
-		case r.URL.Path == "/api-keys":
+		case r.URL.Path == "/auth/token":
 			logins++
 			_, _ = w.Write([]byte(`{"access_token":"tok-` + string(rune('0'+logins)) + `"}`))
 		case r.Header.Get("Authorization") == "Bearer tok-2":
@@ -107,7 +107,7 @@ func TestExpiredTokenLogsInAgainOnce(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, testConnID, conn.ID)
 	assert.Equal(t, 2, logins, "one new login after the 401")
-	assert.Equal(t, []string{"/api-keys", "/cloud-connections/" + testConnID, "/api-keys", "/cloud-connections/" + testConnID},
+	assert.Equal(t, []string{"/auth/token", "/cloud-connections/" + testConnID, "/auth/token", "/cloud-connections/" + testConnID},
 		[]string{got[0].path, got[1].path, got[2].path, got[3].path}, "the request is repeated once with the new token")
 	assert.Equal(t, "", got[2].auth, "the renewal login is sent without the expired token")
 }
@@ -366,7 +366,7 @@ func TestExpiredTokenIsRenewedOnceForManyCalls(t *testing.T) {
 	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.URL.Path == "/api-keys" {
+		if r.URL.Path == "/auth/token" {
 			logins++
 			_, _ = w.Write([]byte(fmt.Sprintf(`{"access_token":"tok-%d"}`, logins)))
 			return
@@ -414,7 +414,7 @@ func TestFailedRenewalIsSharedByTheWaitingCalls(t *testing.T) {
 	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.URL.Path == "/api-keys" {
+		if r.URL.Path == "/auth/token" {
 			logins++
 			if logins > 1 { // the login service is down after the first login
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -457,7 +457,7 @@ func TestFailedRenewalIsSharedByTheWaitingCalls(t *testing.T) {
 func TestFailedRenewalIsTriedAgainByTheNextCall(t *testing.T) {
 	logins := 0
 	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api-keys" {
+		if r.URL.Path == "/auth/token" {
 			logins++
 			if logins == 2 { // the login service is down once
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -487,7 +487,7 @@ func TestExtraAuthorizationDoesNotReplaceTheToken(t *testing.T) {
 	var got []seen
 	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), map[string]any{"x-a": r.Header.Get("X-A")}})
-		if r.URL.Path == "/api-keys" {
+		if r.URL.Path == "/auth/token" {
 			_, _ = w.Write([]byte(`{"access_token":"tok-123"}`))
 			return
 		}
@@ -500,7 +500,7 @@ func TestExtraAuthorizationDoesNotReplaceTheToken(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = c.GetCloudConnection(testConnID)
 	assert.NoError(t, err)
-	assert.Equal(t, seen{"POST", "/api-keys", "", map[string]any{"x-a": "1"}}, got[0], "the login has no Authorization")
+	assert.Equal(t, seen{"POST", "/auth/token", "", map[string]any{"x-a": "1"}}, got[0], "the login has no Authorization")
 	assert.Equal(t, seen{"GET", "/cloud-connections/" + testConnID, "Bearer tok-123", map[string]any{"x-a": "1"}}, got[1], "a call sends the token")
 	assert.Equal(t, "Bearer tok-123", c.buildHeaders()["Authorization"], "the older calls too")
 
@@ -550,7 +550,7 @@ func TestClientLoginDoesNotFollowRedirects(t *testing.T) {
 func TestOtherCallsStillFollowRedirects(t *testing.T) {
 	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/api-keys"):
+		case strings.HasSuffix(r.URL.Path, "/auth/token"):
 			_, _ = w.Write([]byte(`{"access_token":"tok"}`))
 		case strings.HasSuffix(r.URL.Path, "/moved"):
 			_, _ = w.Write([]byte(connJSON))
@@ -565,21 +565,19 @@ func TestOtherCallsStillFollowRedirects(t *testing.T) {
 	assert.Equal(t, testConnID, conn.ID)
 }
 
-// The cloud decides the token: a cloud's collector token, or a plain one.
-func TestLoginSendsTheCloudsDeviceID(t *testing.T) {
-	for cloud, want := range map[string]any{"aws": "cloud-collector-aws", "m365": "cloud-collector-m365", "": nil} {
-		var got []seen
-		srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body map[string]any
-			b, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(b, &body)
-			got = append(got, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), body})
-			_, _ = w.Write([]byte(`{"access_token":"tok"}`))
-		}))
-		_, err := NewClientWithCredentials(Credentials{ClientID: "client-1", ClientSecret: "secret-1", Cloud: cloud}, srv.URL, nil)
-		assert.NoError(t, err)
-		assert.Equal(t, want, got[0].body["device_id"], "cloud %q", cloud)
-		_, sent := got[0].body["device_id"]
-		assert.Equal(t, cloud != "", sent, "no device_id is sent without a cloud (%q)", cloud)
-	}
+// One login, at the org token route, with no device_id: the token reaches every cloud's connections.
+func TestLoginSendsNoDeviceID(t *testing.T) {
+	var got []seen
+	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), body})
+		_, _ = w.Write([]byte(`{"access_token":"tok"}`))
+	}))
+	_, err := NewClientWithCredentials(testCreds, srv.URL, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, "/auth/token", got[0].path)
+	_, sent := got[0].body["device_id"]
+	assert.False(t, sent, "no device_id is sent")
 }
