@@ -70,21 +70,16 @@ func (s *tokenSource) Renew(gen int) error {
 type Credentials struct {
 	ClientID     string
 	ClientSecret string
-	// Cloud is the cloud whose connections the client manages: "aws" or "m365".
-	// The token is then that cloud's collector token (the cloud-connection calls
-	// need it, and it reaches only that cloud's connections). Empty: a plain
-	// token, for every other call (datalakes, hosting environments, source apps).
-	Cloud string
 }
 
 // String hides the secret when Credentials are printed (%v, %+v, %s).
 func (c Credentials) String() string {
-	return fmt.Sprintf("{ClientID:%s ClientSecret:%s Cloud:%s}", c.ClientID, redacted(c.ClientSecret), c.Cloud)
+	return fmt.Sprintf("{ClientID:%s ClientSecret:%s}", c.ClientID, redacted(c.ClientSecret))
 }
 
 // GoString hides the secret for %#v.
 func (c Credentials) GoString() string {
-	return fmt.Sprintf("traceforce.Credentials{ClientID:%q, ClientSecret:%q, Cloud:%q}", c.ClientID, redacted(c.ClientSecret), c.Cloud)
+	return fmt.Sprintf("traceforce.Credentials{ClientID:%q, ClientSecret:%q}", c.ClientID, redacted(c.ClientSecret))
 }
 
 // redacted shows only whether a secret is set.
@@ -150,7 +145,7 @@ func NewClientWithCredentials(creds Credentials, url string, options *ClientOpti
 	// Go re-sends a request body on a 307/308 redirect, even to another host:
 	// the login (with the client secret) never follows one.
 	c.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if strings.HasSuffix(via[0].URL.Path, "/api-keys") {
+		if strings.HasSuffix(via[0].URL.Path, loginPath) {
 			return http.ErrUseLastResponse
 		}
 		if len(via) >= 10 { // Go's default limit for every other call
@@ -165,17 +160,16 @@ func NewClientWithCredentials(creds Credentials, url string, options *ClientOpti
 	return c, nil
 }
 
-// login gets a new token at POST /api-keys (sent without Authorization).
+// loginPath is the org token route: the API client's token, no device.
+const loginPath = "/auth/token"
+
+// login gets a new token at POST /auth/token (sent without Authorization).
 func (c *Client) login(creds Credentials) (string, error) {
 	var res struct {
 		AccessToken string `json:"access_token"`
 	}
 	login := map[string]string{"client_id": creds.ClientID, "client_secret": creds.ClientSecret}
-	if creds.Cloud != "" {
-		// The device id Traceforce expects from a cloud's collector.
-		login["device_id"] = "cloud-collector-" + creds.Cloud
-	}
-	if err := c.send(http.MethodPost, "/api-keys", "", login, &res); err != nil {
+	if err := c.send(http.MethodPost, loginPath, "", login, &res); err != nil {
 		return "", fmt.Errorf("login with the API client failed: %w", err)
 	}
 	if res.AccessToken == "" {
