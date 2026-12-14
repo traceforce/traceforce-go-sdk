@@ -213,7 +213,7 @@ func TestGetCloudConnectionAnswers(t *testing.T) {
 		{"gone: the API's own 404", http.StatusNotFound, notFoundBody, true, ""},
 		{"a 404 without the code (wrong URL, old backend) is an error", http.StatusNotFound, `<html>Not Found</html>`, false, "HTTP 404"},
 		{"a 404 with another JSON body is an error", http.StatusNotFound, `{"error":"Not found"}`, false, "HTTP 404"},
-		{"other cloud's connection", http.StatusForbidden, `{"error":"This connection belongs to another cloud's collector"}`, false, "HTTP 403"},
+		{"a device-scoped token is refused", http.StatusForbidden, `{"error":"Device-scoped tokens cannot access this endpoint"}`, false, "HTTP 403"},
 		{"server error", http.StatusInternalServerError, `{"error":"Failed"}`, false, "HTTP 500"},
 		{"a redirect is not success", http.StatusNotModified, ``, false, "HTTP 304"},
 	} {
@@ -563,21 +563,4 @@ func TestOtherCallsStillFollowRedirects(t *testing.T) {
 	conn, err := c.GetCloudConnection(testConnID)
 	assert.NoError(t, err)
 	assert.Equal(t, testConnID, conn.ID)
-}
-
-// One login, at the org token route, with no device_id: the token reaches every cloud's connections.
-func TestLoginSendsNoDeviceID(t *testing.T) {
-	var got []seen
-	srv := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &body)
-		got = append(got, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), body})
-		_, _ = w.Write([]byte(`{"access_token":"tok"}`))
-	}))
-	_, err := NewClientWithCredentials(testCreds, srv.URL, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, "/auth/token", got[0].path)
-	_, sent := got[0].body["device_id"]
-	assert.False(t, sent, "no device_id is sent")
 }

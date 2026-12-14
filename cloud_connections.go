@@ -12,8 +12,9 @@ import (
 // Cloud connections: one per customer cloud account (an AWS account or a
 // Microsoft 365 tenant) whose collector runs in the customer's cloud.
 //
-// These calls need a client from NewClientWithCredentials: the API client's
-// org admin token reaches the connections of every cloud.
+// These calls need an org token: a client from NewClientWithCredentials, or
+// NewClient with a token from /auth/token. It reaches the connections of every
+// cloud; a device-scoped token gets 403.
 
 // CloudConnectionStatus is where a connection is, as the API names it.
 type CloudConnectionStatus string
